@@ -48,4 +48,3 @@ impl RequestGuard for HeaderUserGuard {
         Ok(Some(AuthUser { id }))
     }
 }
-
