@@ -1,5 +1,6 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::prelude::*;
+use laravel::validation::InvalidInput;
 use laravel::{Application, inertia, model};
 use serde_json::json;
 
@@ -25,6 +26,22 @@ pub fn configure() -> ApplicationBuilder {
         .with_errors(|errors, _| {
             errors.render(|error: &FlashSaleError, _request, status| {
                 let body = json!({ "error": { "code": error.code(), "message": error.to_string() } });
+
+                Some((status, Json(body)).into_response())
+            });
+
+            errors.render(|error: &InvalidInput, request, status| {
+                if !request.wants_json() && !request.path().starts_with("/api/") {
+                    return None;
+                }
+
+                let body = json!({
+                    "error": {
+                        "code": "VALIDATION_FAILED",
+                        "message": error.to_string(),
+                        "details": error.errors(),
+                    }
+                });
 
                 Some((status, Json(body)).into_response())
             });

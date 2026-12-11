@@ -10,7 +10,7 @@ Backend API flash sale (terinspirasi dari flash sale Blibli) yang dibangun denga
 | Tiket | Isi | Status |
 |---|---|---|
 | FLASH-01 | Setup, migrations, models | ✅ |
-| FLASH-02 | Seeder & `GET /api/v1/flash-sales` | ⏳ |
+| FLASH-02 | Seeder & `GET /api/v1/flash-sales` | ✅ |
 | FLASH-03 | Atomic checkout + Idempotency-Key | ⏳ |
 | FLASH-04 | Payment confirmation | ⏳ |
 | FLASH-05 | Auto-restock workflow | ⏳ |

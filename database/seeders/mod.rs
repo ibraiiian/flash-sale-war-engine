@@ -1,17 +1,12 @@
-use laravel::db::seeder;
-use laravel::model::create;
+mod flash_sales;
 
-use crate::models::User;
+use laravel::db::seeder;
+
+pub use flash_sales::{BENCHMARK_SKU, flash_sales, reset_benchmark_item};
 
 #[seeder(default, without_events)]
 pub async fn database() -> laravel::Result<()> {
-    // User::factory().count(10).create().await?;
-
-    create!(User::factory() {
-        name: "Test User",
-        email: "test@example.com",
-    })
-    .await?;
+    flash_sales().await?;
 
     Ok(())
 }

@@ -128,6 +128,7 @@ Semua endpoint wajib membawa `X-User-Id: <int>` (mock auth). Bentuk error seraga
 ```json
 { "error": { "code": "SOLD_OUT", "message": "Stok flash sale habis" } }
 ```
+Untuk error validasi (`422 VALIDATION_FAILED`), objek `error` menyertakan field tambahan `"details"` berisi map pesan error per field (misalnya `{ "per_page": ["..."] }`).
 
 ### 4.1 `GET /api/v1/flash-sales`
 Menampilkan item flash sale yang aktif atau akan datang.

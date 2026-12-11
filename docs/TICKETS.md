@@ -51,28 +51,29 @@ Siapkan kerangka project Laravel Rust, infrastruktur lokal, skema DB (PRD §3), 
 
 ---
 
-## FLASH-02 — Seeder Data Flash Sale & Endpoint Listing Produk
+## FLASH-02 — Seeder Data Flash Sale & Endpoint Listing Produk ✅ (selesai 2026-12-11)
 
 **Summary**
 Seeder data yang deterministik untuk dev dan benchmark, plus `GET /api/v1/flash-sales` (PRD §4.1).
 
 **Technical Implementation Notes**
-- Seeder `FlashSaleSeeder`: 5 item dengan kombinasi aktif, akan datang, sudah lewat, stok 0, dan satu item khusus benchmark `FS-BENCH-001` (stok 100, aktif ±1 jam dari sekarang).
-- Seeder idempoten: `UPSERT ON CONFLICT (sku)`, sekaligus me-reset stok dan menghapus order item tersebut. Bisa dipanggil ulang sebelum setiap run k6. Command: `seed --reset-bench`.
-- Query string divalidasi dengan `#[laravel::input]`: `status` berupa enum `SaleFilter { Active, Upcoming, All }`, `page: u32 >= 1`, `per_page: u8` dalam rentang 1..=100.
-- `sale_status` dihitung di SQL (`CASE WHEN now() < starts_at …`) supaya konsisten dengan clock DB, bukan clock app.
-- Query listing memakai 1 query data + 1 query count. Tidak ada N+1.
-- Response DTO terpisah dari model (`FlashSaleItemResource`), sehingga kolom internal tidak bocor.
+- Seeder `flash_sales` (`database/seeders/flash_sales.rs`, dipanggil dari default `database` seeder): 5 item dengan kombinasi aktif, akan datang, sudah lewat, stok 0, dan satu item khusus benchmark `FS-BENCH-001` (stok 100, aktif ±1 jam dari sekarang).
+- Seeder idempoten: `UPSERT ON CONFLICT (sku)`, sekaligus me-reset stok dan menghapus order item tersebut dalam satu transaksi. Karena `Model::upsert` di `laravel-rust` 0.1.5 membatasi tuple kolom campuran hingga 6 kolom, upsert memakai `db::table(FlashSaleItem::META.table).upsert(...)` dengan nama kolom dari typed column tokens (`FlashSaleItem::*.name()`). Command: `laravel seed` (atau `laravel db:seed`) dan `laravel seed --reset-bench` (khusus mereset `FS-BENCH-001` sebelum setiap run k6).
+- Mock auth: `HeaderUserGuard` (`RequestGuard`) di `src/http/guards.rs` mengekstrak `AuthUser` dari header `X-User-Id` (> 0) tanpa query DB, dipasang pada route group `/api/v1` lewat `Authenticate::via::<HeaderUserGuard>()`.
+- Validasi query string: `#[laravel::query]` di `laravel-rust` 0.1.5 bersifat lenient untuk field ber-default (diam-diam jatuh ke default saat nilai invalid) dan mengembalikan `400` untuk field required. Agar memenuhi kontrak ketat `422 VALIDATION_FAILED`, parameter query diparsing ketat ke struct `#[laravel::input]` (`ListFlashSalesQuery`: `status: SaleFilter { Active, Upcoming, All }`, `page: u32 >= 1`, `per_page: u8` 1..=100) lalu divalidasi via `Validate::validate()` + `InvalidInput`, dan dirender di `src/app.rs` sebagai `{ "error": { "code": "VALIDATION_FAILED", "message", "details" } }`.
+- `sale_status` dihitung di SQL (`CASE WHEN timezone('UTC', now()) < starts_at …`) supaya konsisten dengan clock DB (UTC), bukan clock app.
+- Query listing memakai 1 query count + 1 query data. Tidak ada N+1.
+- Response DTO terpisah dari model (`FlashSaleItemResource`), sehingga kolom internal (`created_at`, `updated_at`) tidak bocor.
 - Urutan: `starts_at ASC, id ASC` (stabil untuk pagination).
 
 **Acceptance Criteria**
-- [ ] `seed` dua kali berturut-turut tetap menghasilkan 5 item (tidak dobel).
-- [ ] `GET /api/v1/flash-sales` (default `active`) hanya mengembalikan item yang `now()` berada dalam window-nya.
-- [ ] `?status=upcoming` dan `?status=all` bekerja sesuai definisi.
-- [ ] `?per_page=0`, `?per_page=101`, `?page=0`, dan `?status=foo` menghasilkan `422 VALIDATION_FAILED` dengan detail field.
-- [ ] Response sesuai shape PRD §4.1 (`data[]`, `meta.page/per_page/total`), dan harga berupa integer.
-- [ ] Test memastikan jumlah query per request = 2 (dengan query counter/log).
-- [ ] Tanpa `X-User-Id` menghasilkan `401 UNAUTHENTICATED`.
+- [x] `seed` dua kali berturut-turut tetap menghasilkan 5 item (tidak dobel).
+- [x] `GET /api/v1/flash-sales` (default `active`) hanya mengembalikan item yang `now()` berada dalam window-nya.
+- [x] `?status=upcoming` dan `?status=all` bekerja sesuai definisi.
+- [x] `?per_page=0`, `?per_page=101`, `?page=0`, dan `?status=foo` menghasilkan `422 VALIDATION_FAILED` dengan detail field.
+- [x] Response sesuai shape PRD §4.1 (`data[]`, `meta.page/per_page/total`), dan harga berupa integer.
+- [x] Test memastikan jumlah query per request = 2 (dengan query counter/log).
+- [x] Tanpa `X-User-Id` menghasilkan `401 UNAUTHENTICATED`.
 
 **Edge Cases**
 - Tidak ada item aktif menghasilkan `200` dengan `data: []` dan `total: 0`, bukan 404.
