@@ -1,3 +1,4 @@
+use laravel::db::sqlx;
 use laravel::foundation::ApplicationBuilder;
 use laravel::prelude::*;
 use laravel::validation::InvalidInput;
@@ -44,6 +45,17 @@ pub fn configure() -> ApplicationBuilder {
                 });
 
                 Some((status, Json(body)).into_response())
+            });
+
+            errors.render(|error: &sqlx::Error, _request, _status| {
+                if !matches!(error, sqlx::Error::PoolTimedOut) {
+                    return None;
+                }
+
+                let busy = FlashSaleError::ServiceBusy;
+                let body = json!({ "error": { "code": busy.code(), "message": busy.to_string() } });
+
+                Some((StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response())
             });
         })
         .with_middleware(|middleware, _| {

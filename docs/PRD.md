@@ -164,8 +164,10 @@ Body: `{ "flash_sale_item_id": 1, "quantity": 1 }`
 | `409` | `SOLD_OUT` | Stok tidak cukup |
 | `409` | `ALREADY_ORDERED` | User sudah punya order aktif untuk item ini |
 | `409` | `SALE_NOT_ACTIVE` | Di luar `starts_at`–`ends_at` |
-| `422` | `VALIDATION_FAILED` | Body tidak valid, atau `quantity > max_qty_per_user` |
+| `415` | `UNSUPPORTED_MEDIA_TYPE` | `Content-Type` bukan `application/json` |
+| `422` | `VALIDATION_FAILED` | Body tidak valid, JSON rusak, atau `quantity > max_qty_per_user` |
 | `422` | `IDEMPOTENCY_KEY_REUSED` | Key yang sama dipakai dengan body berbeda |
+| `503` | `SERVICE_BUSY` | Pool koneksi DB penuh melewati `acquire_timeout` |
 
 `201` body:
 ```json

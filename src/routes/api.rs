@@ -4,7 +4,8 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::http::guards::HeaderUserGuard;
-use crate::http::handlers::flash_sales;
+use crate::http::handlers::{checkouts, flash_sales};
+use crate::http::middleware::require_json;
 
 pub fn routes(route: &mut Router) {
     route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
@@ -15,6 +16,9 @@ pub fn routes(route: &mut Router) {
         .middleware(Authenticate::via::<HeaderUserGuard>())
         .group(|route| {
             route.get("/flash-sales", flash_sales::index);
+            route
+                .post("/flash-sales/checkout", checkouts::store)
+                .middleware(require_json);
         });
 
     route.fallback(async || laravel::abort(404));

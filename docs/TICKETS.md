@@ -83,36 +83,35 @@ Seeder data yang deterministik untuk dev dan benchmark, plus `GET /api/v1/flash-
 
 ---
 
-## FLASH-03 — Validasi Input & Atomic Checkout Endpoint (Anti-Overselling + Idempotency-Key)
+## FLASH-03 — Validasi Input & Atomic Checkout Endpoint (Anti-Overselling + Idempotency-Key) ✅ (selesai 2026-12-18)
 
 **Summary**
 Inti sistem: `POST /api/v1/flash-sales/checkout` sesuai PRD §4.2, §5.1, dan §5.2.
 
 **Technical Implementation Notes**
-- `#[laravel::input] struct CheckoutInput { flash_sale_item_id: i64 (>=1), quantity: i16 (1..=10) }`. Field asing ditolak (`deny_unknown_fields`). Validasi `quantity <= max_qty_per_user` dilakukan di service karena butuh data DB.
-- Extractor `IdempotencyKey`: wajib ada, panjang 8–64, regex `^[A-Za-z0-9_-]+$`.
-- `request_hash` = SHA-256 dari JSON kanonik (key terurut), sehingga `{"quantity":1,"flash_sale_item_id":1}` dan urutan sebaliknya menghasilkan hash yang sama.
-- `CheckoutService::checkout(user, key, input) -> laravel::Result<CheckoutOutcome>` dengan `enum CheckoutOutcome { Created(Order), Replayed(Order) }`. Handler memetakannya ke `201` atau `200` + header `Idempotent-Replayed: true`.
-- Urutan di dalam **satu `db::transaction`** (READ COMMITTED), persis seperti PRD §5.2: `INSERT … ON CONFLICT DO NOTHING RETURNING` (via `db::query!`), lalu atomic `UPDATE … WHERE available_stock >= qty AND now() BETWEEN … RETURNING`, lalu start `ExpireOrderWorkflow` (di-push setelah commit), lalu COMMIT. Builder `decrement()` **tidak** dipakai karena tidak punya guard `available_stock >= qty` + `RETURNING` dalam satu statement.
-- Harga di-snapshot dari `RETURNING flash_price`. Harga **tidak** diambil dari input client.
+- `#[laravel::input] struct CheckoutInput { flash_sale_item_id: i64 (>=1), quantity: i16 (1..=10) }` dengan `#[validate(authenticated)]` dan `#[serde(deny_unknown_fields)]`. Middleware `require_json` memastikan `Content-Type` selain JSON menghasilkan `415 UNSUPPORTED_MEDIA_TYPE` dan JSON rusak dipetakan ke `422 VALIDATION_FAILED`. Handler juga menolak nilai string pada field integer (`"1"`) agar validasi JSON ketat. Validasi `quantity <= max_qty_per_user` dilakukan di `CheckoutService`.
+- `IdempotencyKey` (`src/support/idempotency.rs`): wajib ada (`400 IDEMPOTENCY_KEY_MISSING`), panjang 8–64, karakter `[A-Za-z0-9_-]` (`400 IDEMPOTENCY_KEY_INVALID`).
+- `request_hash` = SHA-256 hex (64 char) dari JSON kanonik dengan key terurut alfabetis (`{"flash_sale_item_id":...,"quantity":...}`), sehingga urutan key berbeda menghasilkan hash identik.
+- `CheckoutService::checkout(user, key, input) -> laravel::Result<CheckoutOutcome>` dengan `enum CheckoutOutcome { Created(FlashSaleOrder), Replayed(FlashSaleOrder) }`. Handler `checkouts::store` memetakannya ke `201 Created` atau `200 OK` + header `Idempotent-Replayed: true`.
+- Urutan di dalam **satu `db::transaction`** (READ COMMITTED): cek cepat existing `(user_id, idempotency_key)`, baca metadata item ringan (`flash_price`, `max_qty_per_user`) tanpa lock untuk `404 ITEM_NOT_FOUND` & `max_qty_per_user`, lalu `INSERT … ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING *`, lalu atomic `UPDATE flash_sale_items … WHERE id = … AND available_stock >= qty AND timezone('UTC', now()) BETWEEN starts_at AND ends_at RETURNING flash_price, available_stock`, lalu start `ExpireOrderWorkflow { order_id }` dengan `.unique(order_id)` (di-push setelah commit, dibuang saat rollback), lalu COMMIT.
 - Untuk 0 row pada UPDATE: rollback, lalu baca ringan untuk menentukan kode error (`ITEM_NOT_FOUND`, `SALE_NOT_ACTIVE`, atau `SOLD_OUT`).
-- Mapping error DB: unique violation pada index `uq_orders_active_user_item` menjadi `FlashSaleError::AlreadyOrdered` (`#[status(409)]`). Error DB lain diteruskan dengan `?` menjadi `500`, dan `APP_DEBUG=false` memastikan pesan SQL tidak bocor.
-- `expires_at = now() + PAYMENT_TTL_SECONDS` dihitung di SQL.
-- Tidak ada I/O eksternal atau `sleep` di dalam tx. Pool DB di-set cukup (misalnya 50) dengan `acquire_timeout` yang dikembalikan sebagai `503 SERVICE_BUSY`, bukan hang.
+- Mapping error DB: unique violation pada index `flash_sale_orders_active_user_item_unique` mengecek dulu apakah `(user_id, idempotency_key)` sudah ter-commit (pengaman concurrent replay), dan jika tidak dikembalikan sebagai `FlashSaleError::AlreadyOrdered` (`#[status(409)]`). `sqlx::Error::PoolTimedOut` dirender sebagai `503 SERVICE_BUSY`. Error DB lain diteruskan dengan `?` menjadi `500`, dan `APP_DEBUG=false` memastikan pesan SQL tidak bocor.
+- `expires_at = timezone('UTC', now()) + ({ttl_seconds} * interval '1 second')` dihitung di SQL dari `FlashSaleConfig` (`PAYMENT_TTL_SECONDS`, default 300). Pool DB default 50 (`DB_MAX_CONNECTIONS`) dengan `acquire_timeout(5s)`.
+- `ExpireOrderWorkflow` didefinisikan di `src/workflows/expire_order.rs` (step `"expire"` masih placeholder hingga FLASH-05).
 
 **Acceptance Criteria**
-- [ ] Checkout valid menghasilkan `201`, order `PENDING`, `available_stock` berkurang `quantity`, dan 1 run `ExpireOrderWorkflow` untuk order tersebut (diverifikasi dengan workflow fake di test).
-- [ ] Checkout yang gagal (sold out/rollback) **tidak** memulai workflow.
-- [ ] Request yang sama (key + body sama) diulang menghasilkan `200` + `Idempotent-Replayed: true` dengan `order_id` yang sama, dan stok tidak berkurang lagi.
-- [ ] Key sama tapi body beda menghasilkan `422 IDEMPOTENCY_KEY_REUSED`.
-- [ ] Tanpa header atau key tidak valid menghasilkan `400`.
-- [ ] Stok 0 menghasilkan `409 SOLD_OUT`, dan tidak ada row order yang tertinggal.
-- [ ] Sale belum mulai atau sudah selesai menghasilkan `409 SALE_NOT_ACTIVE`.
-- [ ] User yang sudah punya order aktif lalu checkout dengan key baru menghasilkan `409 ALREADY_ORDERED`.
-- [ ] `quantity > max_qty_per_user` menghasilkan `422`.
-- [ ] **Test konkurensi (Rust, tokio):** stok 10, 200 task paralel dengan user berbeda. Hasilnya tepat 10 `Created`, 190 `SOLD_OUT`, `available_stock = 0`, dan invariant PRD §3.2 benar. Diulang 20× tanpa flaky.
-- [ ] **Test konkurensi idempotensi:** 50 task paralel dengan user + key yang sama. Hasilnya tepat 1 order di DB dan semua response memiliki `order_id` yang sama.
-- [ ] Respons `500` tidak pernah membocorkan pesan SQL.
+- [x] Checkout valid menghasilkan `201`, order `PENDING`, `available_stock` berkurang `quantity`, dan 1 run `ExpireOrderWorkflow` untuk order tersebut (diverifikasi dengan workflow fake di test).
+- [x] Checkout yang gagal (sold out/rollback) **tidak** memulai workflow.
+- [x] Request yang sama (key + body sama) diulang menghasilkan `200` + `Idempotent-Replayed: true` dengan `order_id` yang sama, dan stok tidak berkurang lagi.
+- [x] Key sama tapi body beda menghasilkan `422 IDEMPOTENCY_KEY_REUSED`.
+- [x] Tanpa header atau key tidak valid menghasilkan `400`.
+- [x] Stok 0 menghasilkan `409 SOLD_OUT`, dan tidak ada row order yang tertinggal.
+- [x] Sale belum mulai atau sudah selesai menghasilkan `409 SALE_NOT_ACTIVE`.
+- [x] User yang sudah punya order aktif lalu checkout dengan key baru menghasilkan `409 ALREADY_ORDERED`.
+- [x] `quantity > max_qty_per_user` menghasilkan `422`.
+- [x] **Test konkurensi (Rust, tokio):** stok 10, 200 task paralel dengan user berbeda. Hasilnya tepat 10 `Created`, 190 `SOLD_OUT`, `available_stock = 0`, dan invariant PRD §3.2 benar. Diulang 20× tanpa flaky.
+- [x] **Test konkurensi idempotensi:** 50 task paralel dengan user + key yang sama. Hasilnya tepat 1 order di DB dan semua response memiliki `order_id` yang sama.
+- [x] Respons `500` tidak pernah membocorkan pesan SQL.
 
 **Edge Cases**
 - `quantity` negatif, 0, string, float, atau melebihi `i16` menghasilkan `422`, bukan panic.

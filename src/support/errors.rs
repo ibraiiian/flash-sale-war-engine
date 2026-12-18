@@ -49,6 +49,14 @@ pub enum FlashSaleError {
     #[error("payment_ref sudah dipakai order lain")]
     #[status(409)]
     PaymentRefConflict,
+
+    #[error("Content-Type harus application/json")]
+    #[status(415)]
+    UnsupportedMediaType,
+
+    #[error("Server sedang sibuk, silakan coba lagi")]
+    #[status(503)]
+    ServiceBusy,
 }
 
 impl FlashSaleError {
@@ -66,6 +74,8 @@ impl FlashSaleError {
             Self::OrderAlreadyPaid => "ORDER_ALREADY_PAID",
             Self::OrderExpired => "ORDER_EXPIRED",
             Self::PaymentRefConflict => "PAYMENT_REF_CONFLICT",
+            Self::UnsupportedMediaType => "UNSUPPORTED_MEDIA_TYPE",
+            Self::ServiceBusy => "SERVICE_BUSY",
         }
     }
 }
