@@ -9,9 +9,11 @@ use laravel::model::create;
 use laravel::task;
 use laravel::testing::prelude::*;
 use laravel::workflow;
-use tokio::sync::{Barrier, OnceCell};
+use tokio::sync::{Barrier, Mutex, OnceCell};
 
 static MIGRATED: OnceCell<()> = OnceCell::const_new();
+// Keep concurrency tests from fighting over PostgreSQL's 100-connection limit in CI...
+static TEST_GUARD: Mutex<()> = Mutex::const_new(());
 
 fn app_for_concurrency() -> Application {
     app::configure()
@@ -19,7 +21,7 @@ fn app_for_concurrency() -> Application {
         .with_envs([
             ("APP_ENV", "testing"),
             ("APP_DEBUG", "false"),
-            ("DB_MAX_CONNECTIONS", "50"),
+            ("DB_MAX_CONNECTIONS", "30"),
             ("QUEUE_CONNECTION", "sync"),
             ("WORKFLOW_STORE", "memory"),
         ])
@@ -79,6 +81,7 @@ async fn assert_stock_invariant(item_id: i64) -> laravel::Result<()> {
 async fn racing_pay_and_expire_100_times_never_produces_both_paid_and_restocked(
     app: Application,
 ) -> laravel::Result<()> {
+    let _guard = TEST_GUARD.lock().await;
     ensure_migrated(&app).await;
     let _workflows = workflow::fake();
 
@@ -207,6 +210,7 @@ async fn racing_pay_and_expire_100_times_never_produces_both_paid_and_restocked(
 
 #[laravel::test(app = app_for_concurrency)]
 async fn concurrent_pay_with_same_ref_both_succeed_idempotently(app: Application) -> laravel::Result<()> {
+    let _guard = TEST_GUARD.lock().await;
     ensure_migrated(&app).await;
     let _workflows = workflow::fake();
 
@@ -262,6 +266,7 @@ async fn concurrent_pay_with_same_ref_both_succeed_idempotently(app: Application
 
 #[laravel::test(app = app_for_concurrency)]
 async fn concurrent_pay_with_different_refs_yields_one_200_and_one_409(app: Application) -> laravel::Result<()> {
+    let _guard = TEST_GUARD.lock().await;
     ensure_migrated(&app).await;
     let _workflows = workflow::fake();
 

@@ -9,9 +9,11 @@ use laravel::model::create;
 use laravel::task;
 use laravel::testing::prelude::*;
 use laravel::workflow;
-use tokio::sync::{Barrier, OnceCell};
+use tokio::sync::{Barrier, Mutex, OnceCell};
 
 static MIGRATED: OnceCell<()> = OnceCell::const_new();
+// Keep concurrency tests from fighting over PostgreSQL's 100-connection limit in CI...
+static TEST_GUARD: Mutex<()> = Mutex::const_new(());
 
 fn app_for_concurrency() -> Application {
     app::configure()
@@ -19,7 +21,7 @@ fn app_for_concurrency() -> Application {
         .with_envs([
             ("APP_ENV", "testing"),
             ("APP_DEBUG", "false"),
-            ("DB_MAX_CONNECTIONS", "50"),
+            ("DB_MAX_CONNECTIONS", "30"),
             ("QUEUE_CONNECTION", "sync"),
             ("WORKFLOW_STORE", "memory"),
         ])
@@ -77,6 +79,7 @@ async fn assert_stock_invariant(item_id: i64) -> laravel::Result<()> {
 
 #[laravel::test(app = app_for_concurrency)]
 async fn concurrent_200_users_on_10_stock_never_oversells_across_20_rounds(app: Application) -> laravel::Result<()> {
+    let _guard = TEST_GUARD.lock().await;
     ensure_migrated(&app).await;
     let _workflows = workflow::fake();
 
@@ -155,6 +158,7 @@ async fn concurrent_200_users_on_10_stock_never_oversells_across_20_rounds(app: 
 async fn concurrent_50_requests_with_same_idempotency_key_create_exactly_one_order(
     app: Application,
 ) -> laravel::Result<()> {
+    let _guard = TEST_GUARD.lock().await;
     ensure_migrated(&app).await;
     let _workflows = workflow::fake();
 
@@ -228,6 +232,7 @@ async fn concurrent_50_requests_with_same_idempotency_key_create_exactly_one_ord
 async fn concurrent_requests_with_same_key_and_different_body_yield_one_winner_and_one_422(
     app: Application,
 ) -> laravel::Result<()> {
+    let _guard = TEST_GUARD.lock().await;
     ensure_migrated(&app).await;
     let _workflows = workflow::fake();
 
