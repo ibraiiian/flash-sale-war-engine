@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::http::guards::HeaderUserGuard;
-use crate::http::handlers::{checkouts, flash_sales};
+use crate::http::handlers::{checkouts, flash_sales, order_payments};
 use crate::http::middleware::require_json;
 
 pub fn routes(route: &mut Router) {
@@ -18,6 +18,9 @@ pub fn routes(route: &mut Router) {
             route.get("/flash-sales", flash_sales::index);
             route
                 .post("/flash-sales/checkout", checkouts::store)
+                .middleware(require_json);
+            route
+                .post("/flash-sales/orders/{order_id}/pay", order_payments::store)
                 .middleware(require_json);
         });
 

@@ -124,31 +124,32 @@ Inti sistem: `POST /api/v1/flash-sales/checkout` sesuai PRD §4.2, §5.1, dan §
 
 ---
 
-## FLASH-04 — Payment Confirmation Endpoint & Validasi Status Order
+## FLASH-04 — Payment Confirmation Endpoint & Validasi Status Order ✅ (selesai 2026-12-19)
 
 **Summary**
 `POST /api/v1/flash-sales/orders/{order_id}/pay` sesuai PRD §4.3, dengan transisi status yang aman terhadap race dengan expiry.
 
 **Technical Implementation Notes**
-- Path param `order_id` divalidasi sebagai `Uuid` di level extractor. Kalau formatnya salah, hasilnya `422`, dan request tidak sampai menyentuh DB.
-- `#[laravel::input] struct PayInput { payment_ref: String (8..=64, ^[A-Za-z0-9_-]+$) }`.
-- State machine eksplisit: `OrderStatus::can_transition_to(&self, next) -> bool`. Hanya `PENDING → PAID` dan `PENDING → EXPIRED` yang legal. Ada unit test untuk semua kombinasi.
+- Path param `order_id` diterima sebagai `Params<String>` lalu diparsing ke `Uuid` di `order_payments::store` sebelum menyentuh DB. Karena `Params<Uuid>` bawaan `laravel-rust` merespons `404` saat gagal parse, parsing eksplisit ini memastikan format UUID salah menghasilkan `422 VALIDATION_FAILED` pada field `order_id` dengan 0 query DB.
+- `#[laravel::input]` `#[validate(authenticated)]` `#[serde(deny_unknown_fields)]` `struct PayInput { #[validate(required, min_length(8), max_length(64), ascii, alpha_dash)] payment_ref: String }` + middleware `require_json` (`415` untuk non-JSON, `422` untuk JSON rusak).
+- State machine eksplisit: `OrderStatus::can_transition_to(&self, next) -> bool` (hanya `PENDING → PAID` dan `PENDING → EXPIRED` yang legal), tercakup unit test 9 kombinasi di `tests/flash_sale_schema.rs`.
 - Satu statement kondisional:
-  `UPDATE flash_sale_orders SET status='PAID', paid_at=now(), payment_ref=$ref WHERE id=$id AND user_id=$uid AND status='PENDING' AND expires_at > now() RETURNING *`.
-- Kalau 0 row, `SELECT` order (filter `user_id`) untuk menentukan error: tidak ada atau bukan milik user menghasilkan `404`. `PAID` dengan ref yang sama menghasilkan `200` (idempoten). `PAID` dengan ref beda menghasilkan `409`. `EXPIRED`, atau `PENDING` yang `expires_at <= now()`, menghasilkan `410`.
+  `UPDATE flash_sale_orders SET status='PAID', paid_at=timezone('UTC', now()), updated_at=timezone('UTC', now()), payment_ref=$ref WHERE id=$id AND user_id=$uid AND status='PENDING' AND expires_at > timezone('UTC', now()) RETURNING *`.
+- Kalau 0 row, `SELECT` order (filter `id` + `user_id`) untuk menentukan hasil: tidak ada atau bukan milik user menghasilkan `404 ORDER_NOT_FOUND`; `PAID` dengan `payment_ref` sama menghasilkan `200` (idempoten); `PAID` dengan `payment_ref` beda menghasilkan `409 ORDER_ALREADY_PAID`; `EXPIRED`, atau `PENDING` yang `expires_at <= timezone('UTC', now())`, menghasilkan `410 ORDER_EXPIRED` tanpa mengubah status di DB.
 - Pay **tidak** menyentuh stok. Stok sudah di-reserve saat checkout dan sekarang dianggap terjual.
 - Unique violation pada `payment_ref` menghasilkan `409 PAYMENT_REF_CONFLICT`.
+- `ExpiryService::expire(order_id)` (`src/services/expiry.rs`) sudah disiapkan lebih awal untuk menjalankan test race `pay` vs `expire` 100× secara nyata, dan akan digunakan langsung oleh workflow & sweeper di FLASH-05.
 
 **Acceptance Criteria**
-- [ ] Order `PENDING` yang belum expired lalu dibayar menghasilkan `200`, status `PAID`, dan `paid_at` terisi.
-- [ ] Pay diulang dengan `payment_ref` yang sama menghasilkan `200` dan data yang sama (idempoten).
-- [ ] Pay diulang dengan `payment_ref` beda menghasilkan `409 ORDER_ALREADY_PAID`.
-- [ ] Order milik user lain menghasilkan `404` (bukan 403).
-- [ ] `order_id` bukan UUID menghasilkan `422`.
-- [ ] Order `EXPIRED` menghasilkan `410 ORDER_EXPIRED`.
-- [ ] Order `PENDING` dengan `expires_at` lewat (worker belum jalan) menghasilkan `410`, dan status di DB **tidak** diubah jadi `PAID`.
-- [ ] **Test race:** order dengan `expires_at ≈ now()`, pay dan expire dijalankan paralel 100×. Di setiap percobaan hanya satu yang menang, dan tidak pernah terjadi `PAID` **dan** restock sekaligus.
-- [ ] Unit test state machine mencakup semua 9 kombinasi transisi.
+- [x] Order `PENDING` yang belum expired lalu dibayar menghasilkan `200`, status `PAID`, dan `paid_at` terisi.
+- [x] Pay diulang dengan `payment_ref` yang sama menghasilkan `200` dan data yang sama (idempoten).
+- [x] Pay diulang dengan `payment_ref` beda menghasilkan `409 ORDER_ALREADY_PAID`.
+- [x] Order milik user lain menghasilkan `404` (bukan 403).
+- [x] `order_id` bukan UUID menghasilkan `422`.
+- [x] Order `EXPIRED` menghasilkan `410 ORDER_EXPIRED`.
+- [x] Order `PENDING` dengan `expires_at` lewat (worker belum jalan) menghasilkan `410`, dan status di DB **tidak** diubah jadi `PAID`.
+- [x] **Test race:** order dengan `expires_at ≈ now()`, pay dan expire dijalankan paralel 100×. Di setiap percobaan hanya satu yang menang, dan tidak pernah terjadi `PAID` **dan** restock sekaligus.
+- [x] Unit test state machine mencakup semua 9 kombinasi transisi.
 
 **Edge Cases**
 - Dua request pay paralel dengan ref yang sama: satu `200` (update), satu `200` (idempotent replay).
