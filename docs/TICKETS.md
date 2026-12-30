@@ -217,7 +217,7 @@ Membuktikan klaim PRD §6 dengan k6, lalu mendokumentasikan cara menjalankan dan
 **Acceptance Criteria**
 - [x] `make bench` berjalan end-to-end dari state bersih tanpa langkah manual (diuji dengan `BENCH_COMPOSE=0`; jalur Docker Compose untuk PostgreSQL-nya belum dijalankan).
 - [x] `checkout_war.js`: tepat 100 `201`, 1.900 `409 SOLD_OUT`, dan 0 `5xx`.
-- [ ] `checkout_war.js`: semua threshold hijau. Di VM 4 vCPU, p95 390–579 ms, jadi target < 500 ms belum stabil (`double_submit` juga pernah 513 ms). Perlu dicek ulang di mesin yang lebih besar.
+- [ ] `checkout_war.js`: semua threshold hijau. Di VM 4 vCPU, p95 390–579 ms, jadi target < 500 ms belum stabil (`double_submit` juga pernah 513 ms). Dilanjutkan di FLASH-07.
 - [x] `verify_invariant.sql`: selisih = 0 dan `available_stock = 0`.
 - [x] `double_submit.js`: tepat 200 order di DB.
 - [x] `expiry.js`: `available_stock` kembali 100 dalam ≤ TTL + 1 interval sweeper.
@@ -229,3 +229,46 @@ Membuktikan klaim PRD §6 dengan k6, lalu mendokumentasikan cara menjalankan dan
 - Pool DB lebih kecil dari konkurensi: request harus mengantri atau mendapat `503`, bukan `5xx` acak. `503` dihitung terpisah dan target-nya 0 dengan konfigurasi default.
 - k6 dan app di mesin yang sama saling berebut CPU: catat hal ini di README sebagai keterbatasan benchmark.
 - State sisa dari run sebelumnya: `bench.sh` me-reset sebelum tiap skenario, dan script gagal cepat kalau stok awal tidak sesuai.
+
+---
+
+## FLASH-07 — Stabilkan Latensi Checkout di Bawah 500 ms (p95)
+
+**Summary**
+Target PRD §6 (p95 checkout < 500 ms dengan 2.000 VU) belum tercapai secara stabil di FLASH-06. Tiket ini mencari penyebabnya dengan pengukuran, lalu membuatnya stabil tanpa mengubah jaminan stok dan idempotensi.
+
+**Hasil Ukur Sejauh Ini** (30 Desember 2026, VM 4 vCPU, k6, API, worker, dan PostgreSQL di mesin yang sama)
+
+| Pengukuran | p95 |
+|---|---|
+| `checkout_war` sebelum optimasi FLASH-06, 8 run | 751–955 ms, median 818 ms |
+| `checkout_war` sesudah optimasi FLASH-06, 8 run | 392–728 ms, median 629 ms |
+| `checkout_war`, 3 run di README | 390, 488, dan 579 ms |
+| `double_submit`, 3 run di README | 260, 395, dan 513 ms |
+
+p99 di ketiga run README selalu di bawah 1.000 ms, dan jumlah order selalu benar.
+
+**Technical Implementation Notes**
+- Penyebabnya **belum terbukti**. Mesin yang kecil baru dugaan: dalam pengukuran terpisah, k6 memakai sekitar 2,4 dari 4,1 detik CPU. Mulai dengan menjalankan `make bench` di laptop dan mencatat spesifikasinya.
+- Yang sudah dicoba dan tidak menolong:
+  - Ukuran pool DB 8 sampai 50: tidak ada pola yang konsisten.
+  - Membuka koneksi pool lebih dulu sebelum rush: tidak ada perbaikan yang terlihat.
+  - Cek stok di luar transaksi: lebih lambat (904–1.080 ms), karena semua pembeli lolos cek itu sebelum ada pemenang yang commit, lalu mengantri lagi.
+- Yang belum dicoba:
+  - Menjalankan k6 di mesin terpisah lewat `BASE_URL`, untuk memisahkan biaya load generator dari biaya aplikasi.
+  - Mengukur pembagian waktu per request: antri pool, menunggu row item, query, dan commit.
+  - Mengurangi kerja worker selama rush. Setiap order yang menang langsung menjalankan advance pertama workflow-nya, bersamaan dengan checkout yang lain.
+- Threshold di `loadtest/*.js` tidak boleh dilonggarkan untuk meloloskan tiket ini.
+
+**Acceptance Criteria**
+- [ ] `make bench` di laptop (bukan VM 4 vCPU) dicatat: spesifikasi mesin serta p50/p95/p99 dari 5 run.
+- [ ] Penyebab latensi ditunjukkan dengan angka, bukan dugaan.
+- [ ] `checkout_war.js` dan `double_submit.js`: p95 < 500 ms dan p99 < 1.000 ms di 5 run berturut-turut pada mesin acuan yang ditulis di README.
+- [ ] Correctness tidak berubah: tepat 100 `201`, 1.900 `409 SOLD_OUT`, 0 `5xx`, dan selisih invariant 0 di setiap run.
+- [ ] `make check` hijau, termasuk semua test konkurensi.
+- [ ] Tabel benchmark di README diperbarui, dan AC threshold di FLASH-06 dicentang.
+
+**Edge Cases**
+- Kalau target sudah stabil di laptop tanpa perubahan kode, tiket cukup ditutup dengan hasil ukurnya dan spesifikasi minimum mesin di README.
+- Pembeli yang ditolak lebih cepat tetap harus mendapat kode error yang sama seperti sekarang (`SALE_NOT_ACTIVE`, `ALREADY_ORDERED`, atau replay didahulukan dari `SOLD_OUT`).
+- Hasil antar-run bervariasi di mesin yang sibuk, jadi satu run yang hijau tidak cukup sebagai bukti.
