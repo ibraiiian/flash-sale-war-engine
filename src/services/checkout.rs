@@ -228,14 +228,22 @@ impl CheckoutService {
                 return resolve_existing_order(existing, request_hash);
             };
 
+            // EXPERIMENT, never merge: read the stock, decide in the application, then write it back...
+            let available = db::query!(tx, "SELECT available_stock FROM flash_sale_items WHERE id = {item_id}")
+                .scalar::<i32>()
+                .await?
+                .unwrap_or(0);
+            let remaining = available - i32::from(quantity);
+            if remaining < 0 {
+                return Err(TxAbort::DeductionFailed.into());
+            }
+
             let deducted = db::query!(
                 tx,
                 "UPDATE flash_sale_items
-                    SET available_stock = available_stock - {quantity},
+                    SET available_stock = {remaining},
                         updated_at = timezone('UTC', now())
                   WHERE id = {item_id}
-                    AND available_stock >= {quantity}
-                    AND timezone('UTC', now()) BETWEEN starts_at AND ends_at
                  RETURNING flash_price, available_stock"
             )
             .update_returning_as::<DeductedStock>()
