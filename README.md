@@ -15,6 +15,7 @@ Backend API flash sale (terinspirasi dari flash sale Blibli) yang dibangun denga
 | FLASH-04 | Payment confirmation | ✅ |
 | FLASH-05 | Auto-restock workflow | ✅ |
 | FLASH-06 | k6 load test & benchmark | ✅ kecuali target p95, lihat [Benchmark](#benchmark) |
+| FLASH-07 | Stabilkan p95 checkout < 500 ms | ⏳ |
 
 ## Prasyarat
 
