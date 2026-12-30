@@ -15,5 +15,10 @@ fn database(env: &Env) -> Database {
         )
         .apply_env(env);
 
+    // Queued work gets connections of its own, so the buyers who won never wait behind the ones who lost...
+    if let Some(primary) = database.connections.get("postgres").cloned() {
+        database.add_connection("background", primary.max_connections(10));
+    }
+
     database
 }

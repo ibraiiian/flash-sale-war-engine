@@ -16,6 +16,8 @@ x-app: &app
         CACHE_STORE: database
         SESSION_DRIVER: database
         QUEUE_CONNECTION: database
+        DB_QUEUE_CONNECTION: background
+        DB_WORKFLOW_CONNECTION: background
         PAYMENT_TTL_SECONDS: ${PAYMENT_TTL_SECONDS:-300}
         SWEEPER_INTERVAL_SECONDS: ${SWEEPER_INTERVAL_SECONDS:-30}
     depends_on:

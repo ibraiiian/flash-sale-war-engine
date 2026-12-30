@@ -478,3 +478,42 @@ async fn internal_500_errors_never_leak_sql_details_when_debug_is_false(app: App
 
     Ok(())
 }
+
+#[laravel::test]
+async fn buyer_of_the_last_unit_still_gets_their_order_back_after_the_item_sold_out_and_the_sale_ended(
+    app: Application,
+) -> laravel::Result<()> {
+    let _workflows = workflow::fake();
+    let mut item = FlashSaleItem::factory().stock(1).create().await?;
+    let checkout = async |key: &str| {
+        app.post("/api/v1/flash-sales/checkout")
+            .header("x-user-id", "5")
+            .header("idempotency-key", key)
+            .json(json!({ "flash_sale_item_id": item.id, "quantity": 1 }))
+            .await
+    };
+
+    checkout("last-unit-0001").await.assert_created();
+    checkout("last-unit-0001")
+        .await
+        .assert_ok()
+        .assert_header("idempotent-replayed", "true");
+    checkout("last-unit-0002")
+        .await
+        .assert_status(409)
+        .assert_json(json!({ "error": { "code": "ALREADY_ORDERED" } }));
+
+    update!(item {
+        ends_at: laravel::now() - 1.minutes()
+    })
+    .await?;
+    app.post("/api/v1/flash-sales/checkout")
+        .header("x-user-id", "5")
+        .header("idempotency-key", "last-unit-0001")
+        .json(json!({ "flash_sale_item_id": item.id, "quantity": 1 }))
+        .await
+        .assert_ok()
+        .assert_header("idempotent-replayed", "true");
+
+    Ok(())
+}
