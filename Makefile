@@ -1,4 +1,4 @@
-.PHONY: up up-app down migrate fresh test check
+.PHONY: up up-app down migrate fresh test check bench
 
 up:
 	docker compose up -d --wait
@@ -22,3 +22,6 @@ check:
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings
 	cargo test
+
+bench:
+	./loadtest/bench.sh

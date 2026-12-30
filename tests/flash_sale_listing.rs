@@ -75,6 +75,15 @@ async fn seed_reset_bench_only_resets_benchmark_item(app: Application) -> larave
     app.assert_database_count("flash_sale_orders", 1).await;
     app.assert_model_exists(&kept_order).await;
 
+    app.command("seed --reset-bench --bench-stock=200")
+        .await
+        .assert_successful();
+    let bench_restocked = FlashSaleItem::find_or_fail(bench.id).await?;
+    assert_eq!(
+        (bench_restocked.total_stock, bench_restocked.available_stock),
+        (200, 200)
+    );
+
     Ok(())
 }
 
