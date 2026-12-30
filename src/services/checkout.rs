@@ -184,11 +184,9 @@ impl CheckoutService {
             }
 
             // This read can only turn a buyer away. Units are granted by the conditional UPDATE below alone,
-            // and a buyer with an order goes on to learn whether this is a replay or a second order...
-            if !meta.has_order && !meta.is_active {
-                return Err(FlashSaleError::SaleNotActive.into());
-            }
-            if !meta.has_order && !meta.in_stock {
+            // and a buyer with an order goes on to learn whether this is a replay or a second order. An ended
+            // sale is left to the UPDATE too, so a repeated click waits for the first one's answer...
+            if meta.is_active && !meta.in_stock && !meta.has_order {
                 return Err(FlashSaleError::SoldOut.into());
             }
 

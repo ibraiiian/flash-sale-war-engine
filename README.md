@@ -47,7 +47,7 @@ Atau jalankan semuanya di Docker (API, 2 worker, scheduler, PostgreSQL) dengan `
 make check       # cargo fmt --check, clippy -D warnings, cargo test
 ```
 
-Test memakai database PostgreSQL yang sama (dari `.env`). Setiap test mendapat salinan database terisolasi dan di-rollback otomatis.
+Test memakai PostgreSQL dari `.env`. Kebanyakan test mendapat salinan database terisolasi dan di-rollback otomatis. Test `*_concurrency` dan `flash_sale_workers` memang harus commit, jadi mereka memakai database itu langsung dan membersihkan datanya sendiri. `flash_sale_workers` juga menjalankan sweeper, sehingga order `PENDING` yang sudah lewat waktu di database development ikut menjadi `EXPIRED`.
 
 ## Cara kerjanya
 
@@ -80,7 +80,7 @@ ulimit -n 10240     # batas bawaan macOS terlalu kecil untuk 2.000 koneksi
 make bench          # BENCH_RUNS=3 make bench untuk mengulang
 ```
 
-`make bench` mem-build release, menyalakan PostgreSQL, API, 2 worker, dan scheduler, lalu menjalankan tiga skenario k6. Setelah tiap skenario, [`verify_invariant.sql`](loadtest/verify_invariant.sql) mengecek stok dan order langsung di database. Stok direset oleh `seed --reset-bench` sebelum tiap skenario, dan k6 berhenti kalau stok awalnya tidak sesuai. Tanpa Docker, pakai `BENCH_COMPOSE=0` dan `DATABASE_URL`.
+`make bench` mem-build release, menyalakan PostgreSQL, API, 2 worker, dan scheduler, lalu menjalankan tiga skenario k6. Setelah tiap skenario, [`verify_invariant.sql`](loadtest/verify_invariant.sql) mengecek stok dan order langsung di database. Stok direset oleh `seed --reset-bench` sebelum tiap skenario, dan k6 berhenti kalau stok awalnya tidak sesuai. Semuanya jalan di database sendiri, `flash_sale_bench`, yang dibuat ulang tiap kali, jadi data development tidak tersentuh. Tanpa Docker, pakai `BENCH_COMPOSE=0` dan `BENCH_DATABASE_SERVER`.
 
 Hasil 30 Desember 2026, 3 kali berturut-turut, di VM Linux 4 vCPU (Intel Xeon 2,6 GHz) dengan RAM 15 GB, PostgreSQL 16.16, dan k6 2.4.0:
 
@@ -92,7 +92,7 @@ Hasil 30 Desember 2026, 3 kali berturut-turut, di VM Linux 4 vCPU (Intel Xeon 2,
 
 Di semua run: `5xx` = 0, `503` = 0, selisih invariant = 0, dan tidak ada `Idempotency-Key` dobel.
 
-**Target p95 < 500 ms belum stabil di mesin ini.** Hanya 1 dari 3 run `checkout_war` yang lolos, jadi `make bench` keluar dengan error untuk threshold itu. k6, API, worker, dan PostgreSQL berebut 4 vCPU yang sama, dan k6 sendiri memakai lebih dari separuh waktu CPU. Untuk angka yang lebih adil, jalankan k6 di mesin terpisah lewat `BASE_URL`.
+**Target p95 < 500 ms belum stabil di mesin ini.** Hanya 1 dari 3 run `checkout_war` yang lolos, jadi `make bench` keluar dengan error untuk threshold itu. k6, API, worker, dan PostgreSQL berebut 4 vCPU yang sama. Dalam pengukuran terpisah, k6 (termasuk persiapan 2.000 VU) memakai sekitar 2,4 dari 4,1 detik CPU. Untuk angka yang lebih adil, jalankan API dengan `SERVER_HOST=0.0.0.0`, lalu `k6 run -e BASE_URL=http://<ip>:8000 loadtest/checkout_war.js` dari mesin lain.
 
 ### Bagaimana kalau pakai read-then-write?
 

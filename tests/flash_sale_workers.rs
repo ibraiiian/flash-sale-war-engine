@@ -1,4 +1,5 @@
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use app::http::guards::AuthUser;
@@ -87,8 +88,36 @@ async fn ensure_migrated(app: &Application) {
     MIGRATED
         .get_or_init(|| async {
             app.command("migrate --force").await.assert_successful();
+            purge_interrupted_runs().await.unwrap();
         })
         .await;
+}
+
+/// A failed or interrupted run leaves its committed rows behind, and its overdue orders would join this one's sweeps.
+async fn purge_interrupted_runs() -> laravel::Result<()> {
+    db::query!(
+        "DELETE FROM flash_sale_orders
+         WHERE flash_sale_item_id IN (SELECT id FROM flash_sale_items WHERE sku LIKE 'FS-WORKER-%')"
+    )
+    .delete()
+    .await?;
+    db::query!("DELETE FROM flash_sale_items WHERE sku LIKE 'FS-WORKER-%'")
+        .delete()
+        .await?;
+    db::query!("DELETE FROM jobs WHERE queue LIKE 'test-expiry-%'")
+        .delete()
+        .await?;
+    db::query!(
+        "DELETE FROM workflow_steps
+         WHERE run_id IN (SELECT id FROM workflow_runs WHERE queue LIKE 'test-expiry-%')"
+    )
+    .delete()
+    .await?;
+    db::query!("DELETE FROM workflow_runs WHERE queue LIKE 'test-expiry-%'")
+        .delete()
+        .await?;
+
+    Ok(())
 }
 
 async fn eventually(what: &str, condition: impl AsyncFn() -> laravel::Result<bool>) -> laravel::Result<()> {
@@ -155,6 +184,13 @@ async fn available_stock(item: &FlashSaleItem) -> laravel::Result<i32> {
     Ok(FlashSaleItem::find_or_fail(item.id).await?.available_stock)
 }
 
+async fn orders_with_status(item_id: i64, status: OrderStatus) -> laravel::Result<u64> {
+    FlashSaleOrder::query()
+        .filter(FlashSaleOrder::flash_sale_item_id.eq(item_id) & FlashSaleOrder::status.eq(status))
+        .count()
+        .await
+}
+
 async fn cleanup(item: &FlashSaleItem) -> laravel::Result<()> {
     let (item_id, queue) = (item.id, queue_name());
 
@@ -194,9 +230,18 @@ async fn order_expires_after_the_ttl_even_when_the_worker_is_killed_mid_sleep(ap
     let _worker = Worker::start()?;
     eventually("the run completes", async || Ok(unfinished_runs().await? == 0)).await?;
 
-    let expired = FlashSaleOrder::find_or_fail(order.id).await?;
+    let order_id = order.id;
+    let expired = FlashSaleOrder::find_or_fail(order_id).await?;
     assert_eq!(expired.status, OrderStatus::Expired);
-    assert!(expired.expired_at.is_some_and(|at| at >= expired.expires_at));
+    let overdue = db::query!(
+        "SELECT EXTRACT(EPOCH FROM expired_at - expires_at)::float8 FROM flash_sale_orders WHERE id = {order_id}"
+    )
+    .scalar::<f64>()
+    .await?;
+    assert!(
+        overdue.is_some_and(|seconds| (0.0..10.0).contains(&seconds)),
+        "expired {overdue:?}s after its deadline"
+    );
     assert_eq!(available_stock(&item).await?, 1);
 
     cleanup(&item).await
@@ -303,21 +348,25 @@ async fn workflow_sweeper_and_two_workers_restock_500_orders_exactly_once(app: A
     }
     assert_eq!(available_stock(&item).await?, 0);
 
+    // The runs start sleeping after their checkouts, so sweeping at once would leave the workers nothing to race...
+    eventually("the workers start expiring orders", async || {
+        Ok(orders_with_status(item_id, OrderStatus::Expired).await? > 20)
+    })
+    .await?;
+    let swept = AtomicUsize::new(0);
     eventually("every order left PENDING and every run finished", async || {
-        ExpiryService::expire_stale().await?;
-        let pending = FlashSaleOrder::query()
-            .filter(FlashSaleOrder::flash_sale_item_id.eq(item_id) & FlashSaleOrder::status.eq(OrderStatus::Pending))
-            .count()
-            .await?;
+        swept.fetch_add(ExpiryService::expire_stale().await?.expired, Ordering::Relaxed);
 
-        Ok(pending == 0 && unfinished_runs().await? == 0)
+        Ok(orders_with_status(item_id, OrderStatus::Pending).await? == 0 && unfinished_runs().await? == 0)
     })
     .await?;
 
-    let expired = FlashSaleOrder::query()
-        .filter(FlashSaleOrder::flash_sale_item_id.eq(item_id) & FlashSaleOrder::status.eq(OrderStatus::Expired))
-        .count()
-        .await?;
+    let swept = swept.into_inner();
+    assert!(
+        (1..500).contains(&swept),
+        "the sweeper expired {swept} of 500, so nothing raced"
+    );
+    let expired = orders_with_status(item_id, OrderStatus::Expired).await?;
     assert_eq!(expired, 500);
     assert_eq!(available_stock(&item).await?, 500);
 

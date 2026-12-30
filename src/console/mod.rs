@@ -15,7 +15,7 @@ fn schedule(schedule: &mut Schedule, config: &Config) {
 
     // Overlapping sweeps are harmless, while a lock left by a killed sweep would stop the safety net...
     every_seconds(schedule.command("orders:expire-stale"), sweeper_interval.as_secs());
-    schedule.command("workflow:recover").every_minute();
+    schedule.command("workflow:recover").every_five_minutes();
     schedule.command("workflow:prune").daily();
 }
 
