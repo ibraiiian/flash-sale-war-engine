@@ -215,9 +215,9 @@ Membuktikan klaim PRD §6 dengan k6, lalu mendokumentasikan cara menjalankan dan
 - `README.md`: arsitektur singkat, cara run, penjelasan strategi anti-overselling (link ke PRD), dan tabel hasil benchmark (spesifikasi mesin, p50/p95/p99, RPS, dan hitungan status code). Disertakan juga bagian "Bagaimana kalau pakai read-then-write?" yang menampilkan hasil run pada branch eksperimen naive sebagai pembanding overselling (opsional tapi direkomendasikan).
 
 **Acceptance Criteria**
-- [x] `make bench` berjalan end-to-end dari state bersih tanpa langkah manual (diuji dari database kosong dengan `BENCH_COMPOSE=0`).
+- [x] `make bench` berjalan end-to-end dari state bersih tanpa langkah manual (diuji dengan `BENCH_COMPOSE=0`; jalur Docker Compose untuk PostgreSQL-nya belum dijalankan).
 - [x] `checkout_war.js`: tepat 100 `201`, 1.900 `409 SOLD_OUT`, dan 0 `5xx`.
-- [ ] `checkout_war.js`: semua threshold hijau. Di VM 4 vCPU, p95 496–603 ms, jadi target < 500 ms belum stabil. Perlu dicek ulang di mesin yang lebih besar.
+- [ ] `checkout_war.js`: semua threshold hijau. Di VM 4 vCPU, p95 390–579 ms, jadi target < 500 ms belum stabil (`double_submit` juga pernah 513 ms). Perlu dicek ulang di mesin yang lebih besar.
 - [x] `verify_invariant.sql`: selisih = 0 dan `available_stock = 0`.
 - [x] `double_submit.js`: tepat 200 order di DB.
 - [x] `expiry.js`: `available_stock` kembali 100 dalam ≤ TTL + 1 interval sweeper.

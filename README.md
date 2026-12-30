@@ -86,13 +86,13 @@ Hasil 30 Desember 2026, 3 kali berturut-turut, di VM Linux 4 vCPU (Intel Xeon 2,
 
 | Skenario | Status code | `available_stock` akhir | p50 | p95 | p99 | RPS |
 |---|---|---|---|---|---|---|
-| **checkout_war:** 2.000 pembeli, stok 100 | 100 × `201`, 1.900 × `409 SOLD_OUT` | 0 | 366–393 ms | 496–603 ms | 555–645 ms | 2.269–2.442 |
-| **double_submit:** 200 pembeli × 5 klik, stok 200 | 200 × `201`, 800 × `200` replay | 0 | 196–263 ms | 341–376 ms | 361–408 ms | 1.543–1.759 |
-| **expiry:** 100 order tidak dibayar, TTL 10 detik | 100 × `201` | 100, kembali dalam 10,6–11,4 detik | | | | |
+| **checkout_war:** 2.000 pembeli, stok 100 | 100 × `201`, 1.900 × `409 SOLD_OUT` | 0 | 233–378 ms | 390–579 ms | 475–743 ms | 1.675–2.153 |
+| **double_submit:** 200 pembeli × 5 klik, stok 200 | 200 × `201`, 800 × `200` replay | 0 | 179–347 ms | 260–513 ms | 282–560 ms | 846–1.730 |
+| **expiry:** 100 order tidak dibayar, TTL 10 detik | 100 × `201` | 100, kembali dalam 11,1–11,4 detik | | | | |
 
 Di semua run: `5xx` = 0, `503` = 0, selisih invariant = 0, dan tidak ada `Idempotency-Key` dobel.
 
-**Target p95 < 500 ms belum stabil di mesin ini.** Hanya 1 dari 3 run `checkout_war` yang lolos, jadi `make bench` keluar dengan error untuk threshold itu. k6, API, worker, dan PostgreSQL berebut 4 vCPU yang sama. Dalam pengukuran terpisah, k6 (termasuk persiapan 2.000 VU) memakai sekitar 2,4 dari 4,1 detik CPU. Untuk angka yang lebih adil, jalankan API dengan `SERVER_HOST=0.0.0.0`, lalu `k6 run -e BASE_URL=http://<ip>:8000 loadtest/checkout_war.js` dari mesin lain.
+**Target p95 < 500 ms belum stabil di mesin ini.** Dari 3 run, `checkout_war` meleset sekali (579 ms) dan `double_submit` sekali (513 ms), jadi `make bench` keluar dengan error untuk threshold itu. k6, API, worker, dan PostgreSQL berebut 4 vCPU yang sama. Dalam pengukuran terpisah, k6 (termasuk persiapan 2.000 VU) memakai sekitar 2,4 dari 4,1 detik CPU. Untuk angka yang lebih adil, jalankan API dengan `SERVER_HOST=0.0.0.0`, lalu `k6 run -e BASE_URL=http://<ip>:8000 loadtest/checkout_war.js` dari mesin lain.
 
 ### Bagaimana kalau pakai read-then-write?
 
