@@ -13,7 +13,7 @@ Backend API flash sale (terinspirasi dari flash sale Blibli) yang dibangun denga
 | FLASH-02 | Seeder & `GET /api/v1/flash-sales` | ✅ |
 | FLASH-03 | Atomic checkout + Idempotency-Key | ✅ |
 | FLASH-04 | Payment confirmation | ✅ |
-| FLASH-05 | Auto-restock workflow | ⏳ |
+| FLASH-05 | Auto-restock workflow | ✅ |
 | FLASH-06 | k6 load test & benchmark | ⏳ |
 
 ## Prasyarat
@@ -31,6 +31,15 @@ make migrate     # atau: laravel migrate
 laravel serve    # atau: cargo run -- serve
 curl localhost:8000/api/healthz
 ```
+
+Stok dari order yang tidak dibayar baru kembali kalau worker dan scheduler ikut jalan, masing-masing di terminal sendiri:
+
+```sh
+laravel queue:work       # workflow expiry per order, boleh lebih dari satu
+laravel schedule:work    # sweeper tiap SWEEPER_INTERVAL_SECONDS sebagai jaring pengaman
+```
+
+Atau jalankan semuanya di Docker (API, 2 worker, scheduler, PostgreSQL) dengan `make up-app`.
 
 ## Quality gate
 

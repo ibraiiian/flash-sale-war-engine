@@ -231,7 +231,7 @@ RETURNING flash_sale_item_id, quantity;
 -- hanya jika 1 row:
 UPDATE flash_sale_items SET available_stock = available_stock + $qty WHERE id = $item_id;
 ```
-1. **Laravel Workflow `ExpireOrderWorkflow`** per order: `run.sleep(PAYMENT_TTL)` lalu step `"expire"` yang memanggil `ExpiryService::expire(order_id)`. Run di-start "once" dengan key `order_id`, sehingga tidak ada run dobel. Sleep-nya durable karena run disuspend dan dilanjutkan oleh queue worker walaupun worker di-restart atau ada deploy. Step yang gagal di-retry dengan backoff bawaan, dan kegagalan permanen tercatat di `failed_jobs`.
+1. **Laravel Workflow `ExpireOrderWorkflow`** per order: `run.sleep(PAYMENT_TTL)` lalu step `"expire"` yang memanggil `ExpiryService::expire(order_id)`. Run di-start "once" dengan key `order_id`, sehingga tidak ada run dobel. Sleep-nya durable karena run disuspend dan dilanjutkan oleh queue worker walaupun worker di-restart atau ada deploy. Step yang gagal di-retry dengan backoff, dan kegagalan permanen tercatat sebagai run `failed` di `workflow_runs`.
 2. **Sweeper** lewat Laravel scheduler tiap 30 detik sebagai jaring pengaman, misalnya kalau push workflow gagal setelah commit atau worker mati lama. Sweeper memproses batch order yang `PENDING` dan `expires_at <= now()` dengan `limit(500).lock_for_update().skip_locked()`.
 
 **Exactly-once restock**: restock hanya terjadi kalau transisi `PENDING → EXPIRED` berhasil (1 row). Step workflow yang di-replay atau di-retry, sweeper yang bersamaan, semuanya menghasilkan 0 row, jadi tidak ada restock ganda. Ini juga memenuhi aturan Workflows bahwa step harus idempoten.

@@ -159,7 +159,7 @@ Inti sistem: `POST /api/v1/flash-sales/checkout` sesuai PRD §4.2, §5.1, dan §
 
 ---
 
-## FLASH-05 — Auto-Restock Worker / Durable Workflow (Batas Bayar 5 Menit)
+## FLASH-05 — Auto-Restock Worker / Durable Workflow (Batas Bayar 5 Menit) ✅ (selesai 2026-12-30)
 
 **Summary**
 Laravel Workflow + sweeper yang meng-expire order `PENDING` lewat TTL dan mengembalikan stok **tepat sekali** (PRD §5.3).
@@ -167,29 +167,31 @@ Laravel Workflow + sweeper yang meng-expire order `PENDING` lewat TTL dan mengem
 **Technical Implementation Notes**
 - **`ExpireOrderWorkflow { order_id: Uuid }`** (simpan ID, bukan model, sesuai rekomendasi dokumentasi Workflows). `handle`: `run.sleep(PAYMENT_TTL).await?` lalu step `"expire"` yang memanggil `ExpiryService::expire(order_id)`. Run di-start "once" dengan key `order_id`.
 - Aturan `handle`: tidak ada side effect di luar step, dan tidak ada branching terhadap kolom yang bisa berubah di luar step (karena handle di-replay dari atas setiap advance).
-- Retry step: `tries(5)` dengan backoff `[10s, 30s, 1m]`. Kegagalan permanen masuk `failed_jobs` dan di-log sebagai error.
-- **`ExpiryService::expire(order_id) -> laravel::Result<ExpireOutcome>`**, dengan `enum ExpireOutcome { Expired { restocked: i16 }, Skipped(OrderStatus) }`. Isinya 1 `db::transaction`: conditional `UPDATE … status='EXPIRED' … WHERE status='PENDING' AND expires_at <= now() RETURNING`, lalu restock kalau ada 1 row.
-- Kalau step berjalan sebelum `expires_at` (karena clock app dan DB berbeda), hasilnya `Skipped(Pending)` dan step mengembalikan `workflow::retry_after(sisa_waktu)`.
-- **Sweeper:** command `orders:expire-stale` yang dijadwalkan lewat Laravel scheduler tiap `SWEEPER_INTERVAL_SECONDS`. Command ini memilih order dengan `FlashSaleOrder::query()…limit(500).lock_for_update().skip_locked()` dan memanggil `ExpiryService` yang sama (tidak boleh ada logika duplikat).
-- Proses yang berjalan: `laravel queue:work` (≥ 2 instance di compose) + scheduler.
-- Log per order: `order_id`, `outcome`, `restocked`, dan latensi dari `expires_at` sampai diproses.
+- Retry step: `tries(5)` dengan backoff `[10s, 30s, 1m]`. Kegagalan permanen di-log sebagai error lewat hook `failed`. Di `laravel-rust` 0.1.5 run workflow yang gagal permanen **tidak** masuk `failed_jobs`: worker menghapus job-nya, dan run-nya tersimpan dengan status `failed` di `workflow_runs`. Lihat dengan `workflow:list --status=failed` dan ulangi dengan `workflow:retry {id}`.
+- **`ExpiryService::expire(order_id) -> laravel::Result<ExpireOutcome>`**, dengan `enum ExpireOutcome { Expired { restocked: i16 }, Skipped(OrderStatus), NotFound }`. Isinya 1 `db::transaction`: conditional `UPDATE … status='EXPIRED' … WHERE status='PENDING' AND expires_at <= now() RETURNING`, lalu restock kalau ada 1 row.
+- Kalau step berjalan sebelum `expires_at` (karena clock app dan DB berbeda), hasilnya `Skipped(Pending)` dan step mengembalikan `workflow::retry_after(sisa_waktu)`. Sisa waktu dihitung dengan clock DB.
+- **Sweeper:** command `orders:expire-stale` yang dijadwalkan lewat Laravel scheduler tiap `SWEEPER_INTERVAL_SECONDS`. Command ini memilih order dengan `FlashSaleOrder::query()…limit(500).lock_for_update().skip_locked()` dan memanggil `ExpiryService` yang sama (tidak boleh ada logika duplikat). Lock hanya dipegang selama batch dipilih, lalu setiap order di-expire dalam transaksinya sendiri, supaya *hot row* item tidak terkunci selama 500 restock dan satu order yang bermasalah tidak menghentikan sweep.
+- Scheduler hanya mendukung interval 1, 2, 5, 10, 15, 20, 30, dan 60 detik. Nilai `SWEEPER_INTERVAL_SECONDS` lain dibulatkan ke bawah ke interval terdekat (di atas 60 menjadi 60). Sweep yang tumpang tindih aman, jadi `without_overlapping` sengaja tidak dipakai: lock yang tertinggal dari proses yang mati justru akan menghentikan sweeper.
+- `workflow:recover` (tiap menit) membangunkan run yang job-nya hilang, dan `workflow:prune` (harian) membersihkan run lama.
+- Proses yang berjalan: `queue:work` (2 instance) + `schedule:work` di compose, lewat profile `app` (`make up-app`).
+- Log per order: `order_id`, `outcome`, `restocked`, dan latensi dari `expires_at` sampai diproses (`overdue_ms`).
 
 **Acceptance Criteria**
-- [ ] Dengan `PAYMENT_TTL_SECONDS=5`: checkout, tunggu ±7 detik, maka status `EXPIRED`, `expired_at` terisi, dan stok kembali.
-- [ ] Order yang sudah `PAID` sebelum TTL tidak berubah apa pun saat workflow-nya berjalan (`Skipped(Paid)`).
-- [ ] `ExpiryService::expire` dipanggil 2× untuk order yang sama hanya me-restock 1×.
-- [ ] Start workflow 2× untuk `order_id` yang sama hanya menghasilkan 1 run ("once").
-- [ ] Workflow + sweeper + 2 worker berjalan bersamaan pada 500 order expired. Totalnya tepat 500 restock, dan invariant PRD §3.2 benar.
-- [ ] Workflow dimatikan (atau run di-cancel lewat `workflow:` command), lalu sweeper tetap meng-expire order dalam ≤ 1 interval.
-- [ ] Kill worker di tengah sleep atau step lalu restart: run berlanjut, tidak ada order `PENDING` lewat TTL yang tertinggal, dan tidak ada restock ganda.
-- [ ] Step yang selalu gagal berhenti setelah `tries` habis, masuk `failed_jobs`, dan tidak di-loop selamanya.
-- [ ] Test workflow memakai fasilitas testing Workflows (menjalankan run di test, melewati sleep tanpa menunggu 5 menit).
-- [ ] Setelah expire, user yang sama bisa checkout ulang item tersebut (partial unique index membolehkan).
+- [x] Dengan `PAYMENT_TTL_SECONDS=5`: checkout, tunggu ±7 detik, maka status `EXPIRED`, `expired_at` terisi, dan stok kembali.
+- [x] Order yang sudah `PAID` sebelum TTL tidak berubah apa pun saat workflow-nya berjalan (`Skipped(Paid)`).
+- [x] `ExpiryService::expire` dipanggil 2× untuk order yang sama hanya me-restock 1×.
+- [x] Start workflow 2× untuk `order_id` yang sama hanya menghasilkan 1 run ("once").
+- [x] Workflow + sweeper + 2 worker berjalan bersamaan pada 500 order expired. Totalnya tepat 500 restock, dan invariant PRD §3.2 benar.
+- [x] Workflow dimatikan (atau run di-cancel lewat `workflow:` command), lalu sweeper tetap meng-expire order dalam ≤ 1 interval.
+- [x] Kill worker di tengah sleep atau step lalu restart: run berlanjut, tidak ada order `PENDING` lewat TTL yang tertinggal, dan tidak ada restock ganda.
+- [x] Step yang selalu gagal berhenti setelah `tries` habis, tercatat sebagai run `failed` (pengganti `failed_jobs`, lihat catatan di atas), dan tidak di-loop selamanya.
+- [x] Test workflow memakai fasilitas testing Workflows (menjalankan run di test, melewati sleep tanpa menunggu 5 menit).
+- [x] Setelah expire, user yang sama bisa checkout ulang item tersebut (partial unique index membolehkan).
 
 **Edge Cases**
 - Item sudah melewati `ends_at` saat restock: stok tetap dikembalikan (data tetap konsisten), walaupun tidak bisa dibeli lagi.
 - Restock tidak boleh membuat `available_stock > total_stock`. CHECK constraint menolak, dan error itu harus di-log sebagai bug, bukan ditelan diam-diam.
-- Order dihapus manual atau tidak ditemukan: job dianggap sukses (`Skipped`) dan dihapus.
+- Order dihapus manual atau tidak ditemukan: job dianggap sukses (`NotFound`) dan dihapus.
 - DB down sementara: worker melakukan retry koneksi dengan backoff, tidak crash-loop.
 
 ---
