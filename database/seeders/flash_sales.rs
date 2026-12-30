@@ -7,6 +7,7 @@ use crate::models::{FlashSaleItem, FlashSaleOrder};
 use crate::support::Rupiah;
 
 pub const BENCHMARK_SKU: &str = "FS-BENCH-001";
+pub const BENCHMARK_STOCK: i32 = 100;
 
 struct SeedItem {
     sku: &'static str,
@@ -36,7 +37,7 @@ pub async fn flash_sales() -> laravel::Result<()> {
             starts_at: (now.clone() - 4.hours()).timestamp(),
             ends_at: (now.clone() - 2.hours()).timestamp(),
         },
-        benchmark_item(&now),
+        benchmark_item(&now, BENCHMARK_STOCK),
         SeedItem {
             sku: "FS-PS5-001",
             name: "PlayStation 5 Pro",
@@ -75,21 +76,21 @@ pub async fn flash_sales() -> laravel::Result<()> {
     upsert_and_reset(&items).await
 }
 
-pub async fn reset_benchmark_item() -> laravel::Result<()> {
+pub async fn reset_benchmark_item(stock: i32) -> laravel::Result<()> {
     let now = laravel::now();
-    let items = [benchmark_item(&now)];
+    let items = [benchmark_item(&now, stock)];
 
     upsert_and_reset(&items).await
 }
 
-fn benchmark_item(now: &laravel::time::ZonedDateTime) -> SeedItem {
+fn benchmark_item(now: &laravel::time::ZonedDateTime, stock: i32) -> SeedItem {
     SeedItem {
         sku: BENCHMARK_SKU,
         name: "Flash Sale Benchmark Item",
         original_price: 2_000_000,
         flash_price: 999_000,
-        total_stock: 100,
-        available_stock: 100,
+        total_stock: stock,
+        available_stock: stock,
         max_qty_per_user: 1,
         starts_at: (now.clone() - 1.hours()).timestamp(),
         ends_at: (now.clone() + 1.hours()).timestamp(),
