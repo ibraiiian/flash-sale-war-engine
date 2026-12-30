@@ -47,7 +47,7 @@ Atau jalankan semuanya di Docker (API, 2 worker, scheduler, PostgreSQL) dengan `
 make check       # cargo fmt --check, clippy -D warnings, cargo test
 ```
 
-Test memakai PostgreSQL dari `.env`. Kebanyakan test mendapat salinan database terisolasi dan di-rollback otomatis. Test `*_concurrency` dan `flash_sale_workers` memang harus commit, jadi mereka memakai database itu langsung dan membersihkan datanya sendiri. `flash_sale_workers` juga menjalankan sweeper, sehingga order `PENDING` yang sudah lewat waktu di database development ikut menjadi `EXPIRED`.
+Test memakai PostgreSQL dari `.env`. Kebanyakan test mendapat salinan database terisolasi dan di-rollback otomatis. Test `*_concurrency` dan `flash_sale_workers` memang harus commit, jadi mereka memakai database itu langsung dan membersihkan datanya sendiri, termasuk sisa run sebelumnya yang gagal. `flash_sale_workers` juga menjalankan sweeper, sehingga order `PENDING` yang sudah lewat waktu di database development ikut menjadi `EXPIRED`.
 
 ## Cara kerjanya
 

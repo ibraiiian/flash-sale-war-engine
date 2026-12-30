@@ -337,6 +337,9 @@ async fn workflow_sweeper_and_two_workers_restock_500_orders_exactly_once(app: A
         .update()
         .await?;
 
+    // Overdue orders that were already in the database would count as swept...
+    ExpiryService::expire_stale().await?;
+
     let _workers = [Worker::start()?, Worker::start()?];
     let mut checkouts = Vec::with_capacity(500);
     for user_id in 1..=500 {

@@ -85,6 +85,10 @@ scenario() {
     verify "$expected_stock" "$expected_orders" || failures+=("$name run $run: database check")
 }
 
+if [ -n "${BENCH_DATABASE_SERVER:-}" ] && [ "${BENCH_COMPOSE:-1}" != 0 ]; then
+    echo 'BENCH_DATABASE_SERVER needs BENCH_COMPOSE=0.' >&2
+    exit 1
+fi
 command -v k6 >/dev/null || { echo 'k6 is required: https://grafana.com/docs/k6/latest/set-up/install-k6/' >&2; exit 1; }
 if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
     echo "Port $port is in use, pick another one with BENCH_PORT." >&2
