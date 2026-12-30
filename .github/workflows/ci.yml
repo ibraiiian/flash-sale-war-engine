@@ -78,8 +78,9 @@ jobs:
             - name: Sweeper alone expires an unpaid order within one interval
               run: |
                   docker compose --profile app kill worker
+                  # The scheduler starts its first sweeps at the next full minute, so do not start it right before one...
+                  [ "$(date +%S)" -lt 50 ] || sleep 12
                   docker compose --profile app start scheduler
-                  # The scheduler starts its first sweeps at the next full minute...
                   sleep $((65 - 10#$(date +%S)))
                   ./.github/scripts/unpaid-order-expires.sh sweeper-1 13
 

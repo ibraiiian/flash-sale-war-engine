@@ -32,8 +32,18 @@ async fn ensure_migrated(app: &Application) {
     MIGRATED
         .get_or_init(|| async {
             app.command("migrate --force").await.assert_successful();
+            purge_interrupted_runs().await.unwrap();
         })
         .await;
+}
+
+async fn purge_interrupted_runs() -> laravel::Result<()> {
+    let leftovers = FlashSaleItem::query()
+        .filter(FlashSaleItem::sku.starts_with("FS-CONC-"))
+        .pluck(FlashSaleItem::id)
+        .await?;
+
+    cleanup_items(&leftovers).await
 }
 
 async fn cleanup_items(item_ids: &[i64]) -> laravel::Result<()> {
@@ -358,6 +368,51 @@ async fn repeated_click_after_the_sale_ends_waits_for_the_first_clicks_order(app
         return Err(laravel::Error::msg("expected one created order and one replay"));
     };
     assert_eq!(first.id, second.id);
+
+    cleanup_items(&[item_id]).await
+}
+
+#[laravel::test(app = app_for_concurrency)]
+async fn click_just_before_the_sale_opens_is_told_it_is_not_active_rather_than_sold_out(
+    app: Application,
+) -> laravel::Result<()> {
+    let _guard = TEST_GUARD.lock().await;
+    ensure_migrated(&app).await;
+    let _workflows = workflow::fake();
+    let item = create!(FlashSaleItem::factory() {
+        sku: format!("FS-CONC-OPEN-{}", laravel::str::uuid7()),
+        starts_at: laravel::now() + 2.seconds(),
+    })
+    .await?;
+    let item_id = item.id;
+
+    // Holding the item row keeps an early click inside its transaction until the sale has opened...
+    let mut blocker = db::begin().await?;
+    db::query!(
+        blocker,
+        "SELECT id FROM flash_sale_items WHERE id = {item_id} FOR UPDATE"
+    )
+    .scalar::<i64>()
+    .await?;
+    let early = task::spawn(async move {
+        CheckoutService::checkout(
+            AuthUser { id: 940_000 },
+            IdempotencyKey::parse(Some(&format!("sale-open-{}", laravel::str::uuid7())))?,
+            CheckoutInput {
+                flash_sale_item_id: item_id,
+                quantity: 1,
+            },
+        )
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(2_200)).await;
+    blocker.rollback().await?;
+
+    let error = early.await?.unwrap_err();
+    assert!(
+        matches!(error.downcast_ref(), Some(FlashSaleError::SaleNotActive)),
+        "unexpected error: {error}"
+    );
 
     cleanup_items(&[item_id]).await
 }

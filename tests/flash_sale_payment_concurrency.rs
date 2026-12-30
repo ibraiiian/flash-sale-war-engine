@@ -32,8 +32,18 @@ async fn ensure_migrated(app: &Application) {
     MIGRATED
         .get_or_init(|| async {
             app.command("migrate --force").await.assert_successful();
+            purge_interrupted_runs().await.unwrap();
         })
         .await;
+}
+
+async fn purge_interrupted_runs() -> laravel::Result<()> {
+    let leftovers = FlashSaleItem::query()
+        .filter(FlashSaleItem::sku.starts_with("FS-PAY-"))
+        .pluck(FlashSaleItem::id)
+        .await?;
+
+    cleanup_items(&leftovers).await
 }
 
 async fn cleanup_items(item_ids: &[i64]) -> laravel::Result<()> {

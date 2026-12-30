@@ -242,6 +242,11 @@ impl CheckoutService {
             .await?;
 
             let Some(deducted) = deducted else {
+                // The sale may have opened since this transaction began, so go by the clock the UPDATE used...
+                if !meta.is_active {
+                    return Err(FlashSaleError::SaleNotActive.into());
+                }
+
                 return Err(TxAbort::DeductionFailed.into());
             };
 
