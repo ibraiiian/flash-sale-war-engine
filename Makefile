@@ -1,10 +1,13 @@
-.PHONY: up down migrate fresh test check
+.PHONY: up up-app down migrate fresh test check
 
 up:
 	docker compose up -d --wait
 
+up-app:
+	docker compose --profile app up -d --build --wait
+
 down:
-	docker compose down
+	docker compose --profile app down
 
 migrate:
 	cargo run -- migrate --force

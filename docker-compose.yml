@@ -1,3 +1,27 @@
+# `docker compose up` starts PostgreSQL only. Add `--profile app` for the API, two workers, and the scheduler.
+x-app: &app
+    build: .
+    image: flash-sale-war-engine
+    profiles: [app]
+    restart: unless-stopped
+    environment:
+        APP_ENV: ${APP_ENV:-local}
+        APP_DEBUG: 'false'
+        # Fallback for local use only...
+        APP_KEY: ${APP_KEY:-base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+        LOG_FORMAT: json
+        DB_CONNECTION: postgres
+        DATABASE_URL: postgres://postgres:password@postgres:5432/flash_sale
+        DB_MAX_CONNECTIONS: ${DB_MAX_CONNECTIONS:-50}
+        CACHE_STORE: database
+        SESSION_DRIVER: database
+        QUEUE_CONNECTION: database
+        PAYMENT_TTL_SECONDS: ${PAYMENT_TTL_SECONDS:-300}
+        SWEEPER_INTERVAL_SECONDS: ${SWEEPER_INTERVAL_SECONDS:-30}
+    depends_on:
+        migrate:
+            condition: service_completed_successfully
+
 services:
     postgres:
         image: postgres:16-alpine
@@ -14,6 +38,36 @@ services:
             interval: 2s
             timeout: 3s
             retries: 20
+
+    migrate:
+        <<: *app
+        restart: 'no'
+        command: ['./flash-sale-war-engine', 'migrate', '--force']
+        depends_on:
+            postgres:
+                condition: service_healthy
+
+    app:
+        <<: *app
+        ports:
+            - '${APP_PORT:-8000}:8000'
+        ulimits:
+            nofile: 10240
+        healthcheck:
+            test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:8000/api/healthz']
+            interval: 2s
+            timeout: 3s
+            retries: 20
+
+    worker:
+        <<: *app
+        command: ['./flash-sale-war-engine', 'queue:work', '--concurrency=4', '--sleep=1']
+        deploy:
+            replicas: 2
+
+    scheduler:
+        <<: *app
+        command: ['./flash-sale-war-engine', 'schedule:work']
 
 volumes:
     postgres-data:

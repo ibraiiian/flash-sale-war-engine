@@ -55,6 +55,33 @@ jobs:
             - name: Test
               run: cargo test
 
+    compose:
+        name: Compose
+        runs-on: ubuntu-latest
+        env:
+            PAYMENT_TTL_SECONDS: 5
+            SWEEPER_INTERVAL_SECONDS: 5
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Start the API, two workers, and the scheduler
+              run: make up-app
+
+            - name: Seed
+              run: docker compose --profile app exec -T app ./flash-sale-war-engine seed
+
+            - name: Unpaid order expires through the workers
+              run: ./.github/scripts/unpaid-order-expires.sh workers-1
+
+            - name: Unpaid order expires through the sweeper when every worker is down
+              run: |
+                  docker compose --profile app kill worker
+                  ./.github/scripts/unpaid-order-expires.sh sweeper-1
+
+            - name: Show logs
+              if: failure()
+              run: docker compose --profile app logs --tail 200
+
     frontend:
         name: Frontend
         runs-on: ubuntu-latest
