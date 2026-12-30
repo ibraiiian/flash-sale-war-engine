@@ -1,9 +1,11 @@
 # `docker compose up` starts PostgreSQL only. Add `--profile app` for the API, two workers, and the scheduler.
 x-app: &app
-    build: .
     image: flash-sale-war-engine
+    # Only the app service builds the image, so parallel builds never fight over its tag...
+    pull_policy: never
     profiles: [app]
     restart: unless-stopped
+    stop_grace_period: 30s
     environment:
         APP_ENV: ${APP_ENV:-local}
         APP_DEBUG: 'false'
@@ -51,6 +53,7 @@ services:
 
     app:
         <<: *app
+        build: .
         ports:
             - '${APP_PORT:-8000}:8000'
         ulimits:

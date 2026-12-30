@@ -70,13 +70,18 @@ jobs:
             - name: Seed
               run: docker compose --profile app exec -T app ./flash-sale-war-engine seed
 
-            - name: Unpaid order expires through the workers
-              run: ./.github/scripts/unpaid-order-expires.sh workers-1
+            - name: Workers alone expire an unpaid order
+              run: |
+                  docker compose --profile app stop scheduler
+                  ./.github/scripts/unpaid-order-expires.sh workers-1 12
 
-            - name: Unpaid order expires through the sweeper when every worker is down
+            - name: Sweeper alone expires an unpaid order within one interval
               run: |
                   docker compose --profile app kill worker
-                  ./.github/scripts/unpaid-order-expires.sh sweeper-1
+                  docker compose --profile app start scheduler
+                  # The scheduler starts its first sweeps at the next full minute...
+                  sleep $((65 - 10#$(date +%S)))
+                  ./.github/scripts/unpaid-order-expires.sh sweeper-1 13
 
             - name: Show logs
               if: failure()

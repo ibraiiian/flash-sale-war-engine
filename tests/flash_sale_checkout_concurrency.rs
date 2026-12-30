@@ -312,3 +312,52 @@ async fn concurrent_requests_with_same_key_and_different_body_yield_one_winner_a
     cleanup_items(&[item_a.id, item_b.id]).await?;
     Ok(())
 }
+
+#[laravel::test(app = app_for_concurrency)]
+async fn repeated_click_after_the_sale_ends_waits_for_the_first_clicks_order(app: Application) -> laravel::Result<()> {
+    let _guard = TEST_GUARD.lock().await;
+    ensure_migrated(&app).await;
+    let _workflows = workflow::fake();
+    let item = create!(FlashSaleItem::factory() {
+        sku: format!("FS-CONC-END-{}", laravel::str::uuid7()),
+        ends_at: laravel::now() + 2.seconds(),
+    })
+    .await?;
+    let item_id = item.id;
+    let key = format!("sale-end-{}", laravel::str::uuid7());
+    let click = || {
+        let key = IdempotencyKey::parse(Some(&key));
+        task::spawn(async move {
+            CheckoutService::checkout(
+                AuthUser { id: 930_000 },
+                key?,
+                CheckoutInput {
+                    flash_sale_item_id: item_id,
+                    quantity: 1,
+                },
+            )
+            .await
+        })
+    };
+
+    // The first click reaches the item row in time and queues there until after the sale has ended...
+    let mut blocker = db::begin().await?;
+    db::query!(
+        blocker,
+        "SELECT id FROM flash_sale_items WHERE id = {item_id} FOR UPDATE"
+    )
+    .scalar::<i64>()
+    .await?;
+    let first = click();
+    tokio::time::sleep(std::time::Duration::from_millis(2_200)).await;
+    let second = click();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    blocker.rollback().await?;
+
+    let (CheckoutOutcome::Created(first), CheckoutOutcome::Replayed(second)) = (first.await??, second.await??) else {
+        return Err(laravel::Error::msg("expected one created order and one replay"));
+    };
+    assert_eq!(first.id, second.id);
+
+    cleanup_items(&[item_id]).await
+}
