@@ -93,7 +93,7 @@ Inti sistem: `POST /api/v1/flash-sales/checkout` sesuai PRD §4.2, §5.1, dan §
 - `IdempotencyKey` (`src/support/idempotency.rs`): wajib ada (`400 IDEMPOTENCY_KEY_MISSING`), panjang 8–64, karakter `[A-Za-z0-9_-]` (`400 IDEMPOTENCY_KEY_INVALID`).
 - `request_hash` = SHA-256 hex (64 char) dari JSON kanonik dengan key terurut alfabetis (`{"flash_sale_item_id":...,"quantity":...}`), sehingga urutan key berbeda menghasilkan hash identik.
 - `CheckoutService::checkout(user, key, input) -> laravel::Result<CheckoutOutcome>` dengan `enum CheckoutOutcome { Created(FlashSaleOrder), Replayed(FlashSaleOrder) }`. Handler `checkouts::store` memetakannya ke `201 Created` atau `200 OK` + header `Idempotent-Replayed: true`.
-- Urutan di dalam **satu `db::transaction`** (READ COMMITTED): cek cepat existing `(user_id, idempotency_key)`, baca metadata item ringan (`flash_price`, `max_qty_per_user`) tanpa lock untuk `404 ITEM_NOT_FOUND` & `max_qty_per_user`, lalu `INSERT … ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING *`, lalu atomic `UPDATE flash_sale_items … WHERE id = … AND available_stock >= qty AND timezone('UTC', now()) BETWEEN starts_at AND ends_at RETURNING flash_price, available_stock`, lalu start `ExpireOrderWorkflow { order_id }` dengan `.unique(order_id)` (di-push setelah commit, dibuang saat rollback), lalu COMMIT.
+- Urutan di dalam **satu `db::transaction`** (READ COMMITTED): baca item tanpa lock beserta window, stok, dan ada tidaknya order user ini (untuk `404 ITEM_NOT_FOUND`, `max_qty_per_user`, dan menolak lebih awal dengan `SALE_NOT_ACTIVE`/`SOLD_OUT`), replay order kalau `(user_id, idempotency_key)` sudah ada, lalu `INSERT … ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING *`, lalu atomic `UPDATE flash_sale_items … WHERE id = … AND available_stock >= qty AND timezone('UTC', now()) BETWEEN starts_at AND ends_at RETURNING flash_price, available_stock`, lalu start `ExpireOrderWorkflow { order_id }` dengan `.unique(order_id)` (di-push setelah commit, dibuang saat rollback), lalu COMMIT. Kalau push itu gagal, order sudah ter-commit, jadi responsnya tetap `201` dan sweeper yang meng-expire order-nya.
 - Untuk 0 row pada UPDATE: rollback, lalu baca ringan untuk menentukan kode error (`ITEM_NOT_FOUND`, `SALE_NOT_ACTIVE`, atau `SOLD_OUT`).
 - Mapping error DB: unique violation pada index `flash_sale_orders_active_user_item_unique` mengecek dulu apakah `(user_id, idempotency_key)` sudah ter-commit (pengaman concurrent replay), dan jika tidak dikembalikan sebagai `FlashSaleError::AlreadyOrdered` (`#[status(409)]`). `sqlx::Error::PoolTimedOut` dirender sebagai `503 SERVICE_BUSY`. Error DB lain diteruskan dengan `?` menjadi `500`, dan `APP_DEBUG=false` memastikan pesan SQL tidak bocor.
 - `expires_at = timezone('UTC', now()) + ({ttl_seconds} * interval '1 second')` dihitung di SQL dari `FlashSaleConfig` (`PAYMENT_TTL_SECONDS`, default 300). Pool DB default 50 (`DB_MAX_CONNECTIONS`) dengan `acquire_timeout(5s)`.
@@ -196,17 +196,18 @@ Laravel Workflow + sweeper yang meng-expire order `PENDING` lewat TTL dan mengem
 
 ---
 
-## FLASH-06 — K6 Load Testing Script & Dokumentasi README Benchmark
+## FLASH-06 — K6 Load Testing Script & Dokumentasi README Benchmark ✅ (selesai 2026-12-30, kecuali target p95)
 
 **Summary**
 Membuktikan klaim PRD §6 dengan k6, lalu mendokumentasikan cara menjalankan dan hasilnya.
 
 **Technical Implementation Notes**
 - Pasang k6 (`brew install k6`). Script ada di `loadtest/`:
-  - `checkout_war.js`: executor `per-vu-iterations`, 2.000 VU × 1 iterasi, `X-User-Id = __VU`, key `uuid` unik. Item `FS-BENCH-001` (stok 100). Ada `setup()` yang memanggil endpoint/command reset bench.
-  - `double_submit.js`: 200 user × 5 request paralel (`http.batch`) dengan key yang sama.
+  - `checkout_war.js`: executor `per-vu-iterations`, 2.000 VU × 1 iterasi, `X-User-Id = __VU`, key `uuid` unik. Item `FS-BENCH-001` (stok 100). Stok direset oleh `loadtest/bench.sh` lewat `seed --reset-bench`, karena k6 tidak bisa menjalankan command dan endpoint reset publik terlalu berisiko. `setup()` mengecek stok awal dan menghentikan run kalau tidak sesuai.
+  - `double_submit.js`: 200 user × 5 request paralel (`http.batch`) dengan key yang sama. Skenario ini butuh 200 order, jadi item bench direset dengan `--bench-stock=200`.
   - `expiry.js`: 100 checkout tanpa bayar, lalu menunggu TTL test (10 detik) + interval sweeper, kemudian assert stok kembali 100 lewat `GET /flash-sales`.
-- Custom metrics dengan `Counter`: `checkout_created`, `checkout_sold_out`, `checkout_replayed`, `checkout_5xx`.
+- Custom metrics dengan `Counter`: `checkout_created`, `checkout_sold_out`, `checkout_replayed`, `checkout_503`, `checkout_5xx`, `checkout_unexpected`.
+- Supaya latensinya turun: checkout membaca stok dan order pembeli sekaligus, sehingga pembeli yang kehabisan ditolak tanpa `INSERT`. Queue dan workflow memakai pool koneksi `background` sendiri, sehingga pemenang tidak mengantri di belakang pembeli yang kalah.
 - Thresholds (gagal berarti exit code ≠ 0):
   `checkout_created: ['count==100']`, `checkout_5xx: ['count==0']`, `http_req_duration{name:checkout}: ['p(95)<500','p(99)<1000']`.
 - `loadtest/verify_invariant.sql`: query invariant PRD §3.2 + cek duplikasi `(user_id, idempotency_key)`. Dijalankan otomatis oleh `make bench` setelah k6.
@@ -214,16 +215,17 @@ Membuktikan klaim PRD §6 dengan k6, lalu mendokumentasikan cara menjalankan dan
 - `README.md`: arsitektur singkat, cara run, penjelasan strategi anti-overselling (link ke PRD), dan tabel hasil benchmark (spesifikasi mesin, p50/p95/p99, RPS, dan hitungan status code). Disertakan juga bagian "Bagaimana kalau pakai read-then-write?" yang menampilkan hasil run pada branch eksperimen naive sebagai pembanding overselling (opsional tapi direkomendasikan).
 
 **Acceptance Criteria**
-- [ ] `make bench` berjalan end-to-end dari state bersih tanpa langkah manual.
-- [ ] `checkout_war.js`: tepat 100 `201`, 1.900 `409 SOLD_OUT`, 0 `5xx`, dan semua threshold hijau.
-- [ ] `verify_invariant.sql`: selisih = 0 dan `available_stock = 0`.
-- [ ] `double_submit.js`: tepat 200 order di DB.
-- [ ] `expiry.js`: `available_stock` kembali 100 dalam ≤ TTL + 1 interval sweeper.
-- [ ] Run 3× berturut-turut dengan hasil correctness identik (latensi boleh bervariasi).
-- [ ] README berisi tabel hasil nyata (bukan placeholder) beserta spesifikasi mesin.
+- [x] `make bench` berjalan end-to-end dari state bersih tanpa langkah manual (diuji dari database kosong dengan `BENCH_COMPOSE=0`).
+- [x] `checkout_war.js`: tepat 100 `201`, 1.900 `409 SOLD_OUT`, dan 0 `5xx`.
+- [ ] `checkout_war.js`: semua threshold hijau. Di VM 4 vCPU, p95 496–603 ms, jadi target < 500 ms belum stabil. Perlu dicek ulang di mesin yang lebih besar.
+- [x] `verify_invariant.sql`: selisih = 0 dan `available_stock = 0`.
+- [x] `double_submit.js`: tepat 200 order di DB.
+- [x] `expiry.js`: `available_stock` kembali 100 dalam ≤ TTL + 1 interval sweeper.
+- [x] Run 3× berturut-turut dengan hasil correctness identik (latensi boleh bervariasi).
+- [x] README berisi tabel hasil nyata (bukan placeholder) beserta spesifikasi mesin.
 
 **Edge Cases**
 - Batas file descriptor di macOS untuk 2.000 koneksi: dokumentasikan `ulimit -n 10240`.
 - Pool DB lebih kecil dari konkurensi: request harus mengantri atau mendapat `503`, bukan `5xx` acak. `503` dihitung terpisah dan target-nya 0 dengan konfigurasi default.
 - k6 dan app di mesin yang sama saling berebut CPU: catat hal ini di README sebagai keterbatasan benchmark.
-- State sisa dari run sebelumnya: `setup()` wajib me-reset, dan script gagal cepat kalau stok awal ≠ 100.
+- State sisa dari run sebelumnya: `bench.sh` me-reset sebelum tiap skenario, dan script gagal cepat kalau stok awal tidak sesuai.
