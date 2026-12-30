@@ -39,6 +39,9 @@ enum TxAbort {
 struct ItemMeta {
     flash_price: Rupiah,
     max_qty_per_user: i16,
+    is_active: bool,
+    in_stock: bool,
+    has_order: bool,
 }
 
 #[derive(Debug, db::FromRow)]
@@ -130,17 +133,31 @@ impl CheckoutService {
         let key_str = key.as_str();
 
         db::transaction(async |tx| {
-            if let Some(existing) = find_order_by_key(user_id, key_str).await? {
+            let meta = db::query!(
+                tx,
+                "SELECT flash_price,
+                        max_qty_per_user,
+                        timezone('UTC', now()) BETWEEN starts_at AND ends_at AS is_active,
+                        available_stock >= {quantity} AS in_stock,
+                        EXISTS (
+                            SELECT 1 FROM flash_sale_orders
+                             WHERE user_id = {user_id}
+                               AND (idempotency_key = {key_str}
+                                    OR (flash_sale_item_id = {item_id} AND status IN ('PENDING', 'PAID')))
+                        ) AS has_order
+                 FROM flash_sale_items
+                 WHERE id = {item_id}"
+            )
+            .select_one_as::<ItemMeta>()
+            .await?;
+
+            if meta.as_ref().is_none_or(|meta| meta.has_order)
+                && let Some(existing) = find_order_by_key(user_id, key_str).await?
+            {
                 return resolve_existing_order(existing, request_hash);
             }
 
-            let Some(meta) = db::query!(
-                tx,
-                "SELECT flash_price, max_qty_per_user FROM flash_sale_items WHERE id = {item_id}"
-            )
-            .select_one_as::<ItemMeta>()
-            .await?
-            else {
+            let Some(meta) = meta else {
                 return Err(FlashSaleError::ItemNotFound.into());
             };
 
@@ -151,6 +168,15 @@ impl CheckoutService {
                         format!("The quantity field must not be greater than {}.", meta.max_qty_per_user),
                     )
                     .into());
+            }
+
+            // This read can only turn a buyer away. Units are granted by the conditional UPDATE below alone,
+            // and a buyer with an order goes on to learn whether this is a replay or a second order...
+            if !meta.has_order && !meta.is_active {
+                return Err(FlashSaleError::SaleNotActive.into());
+            }
+            if !meta.has_order && !meta.in_stock {
+                return Err(FlashSaleError::SoldOut.into());
             }
 
             let order_id = laravel::str::uuid7();

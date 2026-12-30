@@ -19,6 +19,7 @@ export APP_ENV=local APP_DEBUG=false LOG_CHANNEL=stderr LOG_LEVEL=info LOG_FORMA
 export DB_CONNECTION=postgres DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS:-50}
 export CACHE_STORE=database SESSION_DRIVER=database WORKFLOW_STORE=database
 export QUEUE_CONNECTION=database DB_QUEUE=bench
+export DB_QUEUE_CONNECTION=background DB_WORKFLOW_CONNECTION=background
 export SERVER_HOST=127.0.0.1 SERVER_PORT=$port
 APP_KEY=base64:$(openssl rand -base64 32)
 export APP_KEY
