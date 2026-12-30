@@ -10,6 +10,13 @@ fn app_without_debug() -> Application {
     app::testing::configure().with_env("APP_DEBUG", "false").create()
 }
 
+fn app_without_workflow_store() -> Application {
+    app::testing::configure()
+        .with_env("WORKFLOW_STORE", "database")
+        .with_env("DB_WORKFLOW_CONNECTION", "missing")
+        .create()
+}
+
 #[laravel::test]
 async fn valid_checkout_creates_pending_order_deducts_stock_and_starts_workflow(
     app: Application,
@@ -65,6 +72,24 @@ async fn valid_checkout_creates_pending_order_deducts_stock_and_starts_workflow(
 
     workflows.assert_started_times::<ExpireOrderWorkflow>(1);
     workflows.assert_started_where::<ExpireOrderWorkflow>(|run| run.order_id == order_id);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_without_workflow_store)]
+async fn committed_order_is_confirmed_even_when_its_workflow_cannot_start(app: Application) -> laravel::Result<()> {
+    let item = FlashSaleItem::factory().stock(5).create().await?;
+
+    app.post("/api/v1/flash-sales/checkout")
+        .header("x-user-id", "42")
+        .header("idempotency-key", "no-workflow-0001")
+        .json(json!({ "flash_sale_item_id": item.id, "quantity": 1 }))
+        .await
+        .assert_created()
+        .assert_json(json!({ "data": { "status": "PENDING" } }));
+
+    assert_eq!(FlashSaleItem::find_or_fail(item.id).await?.available_stock, 4);
+    app.assert_database_count("flash_sale_orders", 1).await;
 
     Ok(())
 }

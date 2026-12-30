@@ -77,6 +77,19 @@ impl CheckoutService {
                         Err(FlashSaleError::AlreadyOrdered.into())
                     }
                 }
+                None if error.is::<db::AfterCommitError>() => {
+                    // The order is committed and holds stock, and the sweeper expires it without a workflow...
+                    tracing::error!(
+                        user_id = user.id,
+                        idempotency_key = key.as_str(),
+                        error = %error,
+                        "Flash sale expiry workflow could not start"
+                    );
+                    find_order_by_key(user.id, key.as_str())
+                        .await?
+                        .map(CheckoutOutcome::Created)
+                        .ok_or(error)
+                }
                 None => Err(error),
             },
         };
